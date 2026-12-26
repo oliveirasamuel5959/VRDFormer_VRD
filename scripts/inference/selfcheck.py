@@ -318,6 +318,40 @@ def unique_objects_draws_each_object_once():
 
 
 @check
+def merge_relations_draws_each_object_and_pair_once():
+    from vrdf_inference.render import merge_relations
+
+    def relation(name, sub_box, obj_box, score):
+        # Stage 2 calls everything a bicycle; the drawn class must come from the detector.
+        return {
+            "track_id": name,
+            "score": score,
+            "subject": "bicycle",
+            "object": "bicycle",
+            "detector_classes": {"subject": "adult", "object": "adult"},
+            "sub_boxes": [sub_box],
+            "obj_boxes": [obj_box],
+        }
+
+    a, a_shifted = [10, 10, 50, 110], [12, 11, 52, 112]
+    b, b_shifted = [100, 10, 140, 110], [101, 12, 142, 111]
+    active = [
+        (relation("a->b weak", a_shifted, b_shifted, 0.3), 0),
+        (relation("a->b", a, b, 0.5), 0),
+        (relation("b->a", b_shifted, a_shifted, 0.4), 0),
+        (relation("a->a", a, a_shifted, 0.45), 0),
+    ]
+    objects, relations = merge_relations(active, 0.5)
+    assert len(objects) == 2, objects
+    assert [cls for _, cls in objects] == ["adult", "adult"], objects
+    assert [p["track_id"] for _, _, p in relations] == ["a->b", "b->a"], relations
+    (sub, obj, _), (sub_back, obj_back, _) = relations
+    assert (sub, obj) == (obj_back, sub_back), relations
+    assert np.allclose(objects[sub][0], a) and np.allclose(objects[obj][0], b), objects
+    assert merge_relations([], 0.5) == ([], [])
+
+
+@check
 def renderers_always_write_a_playable_video():
     """Both renderers, including the zero-detection path, must produce a real video."""
     import argparse
@@ -379,6 +413,7 @@ def renderers_always_write_a_playable_video():
             "subject": "adult",
             "verb": "next_to",
             "object": "table",
+            "detector_classes": {"subject": "adult", "object": "table"},
             "score": 0.3,
             "frames": [0, 1, 2, 3, 4],
             "observed_frames": [0, 1, 2, 3, 4],

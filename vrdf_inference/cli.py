@@ -162,8 +162,8 @@ def build_arg_parser():
         "--box_nms_iou",
         default=0.5,
         type=float,
-        help="stage1 video only: per-box NMS IoU used to draw each object once, however many pairs "
-        "it is in. results.json still has every pair",
+        help="video only, both modes: per-box NMS IoU used to draw each object once, however many "
+        "pairs or relations it is in. results.json still has all of them",
     )
     parser.add_argument("--max_dets_per_frame", type=int, default=50)
 
@@ -211,8 +211,8 @@ def build_arg_parser():
         "--max_labels_per_frame",
         type=int,
         default=8,
-        help="draw text labels for at most this many detections/tracklets per frame (the most "
-        "confident); boxes are still drawn for every one of them. results.json always has all",
+        help="draw text for at most this many objects (stage1) or relation arrows (stage2) per "
+        "frame, the most confident; every object still gets a box. results.json always has all",
     )
 
     parser.add_argument(

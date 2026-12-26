@@ -70,7 +70,7 @@ sequenceDiagram
 
 **Decode passes.** Stage 1 reads the video twice (detect, render); stage 2 reads it three times
 (detect, classify, render). Rendering re-decodes rather than caching frames
-(`vrdf_inference/render.py:151-160, 202-212`).
+(`vrdf_inference/render.py:129-138, 223-233`).
 
 ---
 
@@ -102,7 +102,7 @@ flag is therefore *accepted*; §2.3 lists the ones that do nothing.
 | `--conf_obj` | `0.15` | float | Same for the object class score | 141-146 |
 | `--conf_verb` | `0.15` | float | **Reporting only**: whether the stage-1 verb is written into `results.json`. Never drops a detection | 147-153 |
 | `--dedup_iou` | `0.9` | float | Per-frame NMS among **pairs** of the same `(sub_cls, obj_cls)`, on `min(iou_sub, iou_obj)`. It does not merge the boxes one object gets from different pairs; see `--box_nms_iou` | 154-160 |
-| `--box_nms_iou` | `0.5` | float | **Stage-1 render only**: class-agnostic per-box NMS, so each object is drawn once however many pairs it is in. `results.json` keeps every pair | 161-167 |
+| `--box_nms_iou` | `0.5` | float | **Render only**, both modes: class-agnostic per-box NMS, so each object is drawn once however many pairs or relations it is in. `results.json` keeps all of them | 161-167 |
 | `--max_dets_per_frame` | `50` | int | Truncate to the top-`N` by `pair_score` **before** NMS | 168 |
 | `--iou_thresh` | `0.3` | float | Minimum `min(iou_sub, iou_obj)` for a tracklet↔detection match | 170-175 |
 | `--max_gap` | `2` | int | Decoded frames a tracklet stays matchable after a miss | 176-182 |
@@ -110,7 +110,7 @@ flag is therefore *accepted*; §2.3 lists the ones that do nothing.
 | `--cls_gate` | `motion` | `motion` \| `same` | `motion`: associate on box motion only; `same`: additionally require identical `(sub_cls, obj_cls)` | 189-195 |
 | `--cls_vote` | `keep` | `keep` \| `first` | How a tracklet's reported classes are chosen: confidence-weighted vote over its frames, or the opening frame | 196-202 |
 | `--min_score` | `0.05` | float | Drop a triplet whose **sigmoid** verb probability is below this | 204-209 |
-| `--max_labels_per_frame` | `8` | int | **Render only**: how many of the most confident objects/tracklets get a text label. Boxes are always drawn for all | 210-216 |
+| `--max_labels_per_frame` | `8` | int | **Render only**: how many of the most confident objects (stage 1) or relation arrows (stage 2) get text. Every object always gets a box | 210-216 |
 | `--stage1_resolution` | `None` | `small`/`middle`/`large` | Override the stage-1 transform resolution (beats the checkpoint) | 218-223 |
 | `--stage2_resolution` | `None` | same | Override the stage-2 transform resolution | 224-229 |
 | `--dataset` | `None` | str | Override the dataset name for **both** stages; drives class counts and default class-list paths | 230-234 |
@@ -274,7 +274,7 @@ Each detection record (`results.py:33-50`):
 
 `frame_index` is the **decoded-axis** index `0..num_frames-1`; map to the source with
 `frame_ids[frame_index]`. Stage 1 does not emit tracklets or predictions — the keys are absent, not
-empty (`scripts/inference/selfcheck.py:439-454`).
+empty (`scripts/inference/selfcheck.py:474-489`).
 
 ### 6.2 `results.json` — stage 2
 
@@ -339,20 +339,20 @@ Both modes always render; there is no skip flag (`vrdf_inference/render.py:1-6`)
 
 | Aspect | `--mode stage1` | `--mode stage2` |
 | --- | --- | --- |
-| Draws | Each distinct object once: per-box NMS (`--box_nms_iou`) over all subject and object boxes | Every active triplet's subject and object boxes on the frames it was observed in |
-| Colours (BGR) | `BOX_COLOR=(255,190,60)` — one colour, since an object can be both subject and object | `PALETTE[20]`, one colour per `track_id` |
-| Label | `"{class} {score:.2f}"` | `"{subject} {verb} {object} [{track_id}] {score:.2f}"` |
-| Label cap | `--max_labels_per_frame` most confident objects; **all** objects still get a box | Same, by prediction score |
-| Header | `"{video_id} frame i/N-1 (source fid) n object(s), m pair(s)"` | `"... n active relation(s)"` |
+| Draws | Each distinct object once: per-box NMS (`--box_nms_iou`) over all subject and object boxes | Each distinct object once (same NMS), plus subject→object arrows for the strongest relations, one per ordered object pair |
+| Colours (BGR) | `BOX_COLOR=(255,190,60)` — one colour, since an object can be both subject and object | Same for boxes; `RELATION_COLOR=(60,190,255)` for arrows and verbs |
+| Label | `"{class} {score:.2f}"` | `"{verb} {score:.2f}"` on the arrow; class name on each object it connects, voted from the **stage-1** `detector_classes`, so it can differ from the triplet in `results.json` |
+| Label cap | `--max_labels_per_frame` most confident objects; **all** objects still get a box | `--max_labels_per_frame` strongest relations get an arrow; **all** objects still get a box |
+| Header | `"{video_id} frame i/N-1 (source fid) n object(s), m pair(s)"` | `"... n object(s), m relation(s)"` |
 | Output fps | `max(1.0, fps / every_n_frames)` | Same |
 | Frame size | Source `W×H`; a container/pixel mismatch is resized once with a warning | Same |
 | Codec | `mp4v → avc1 → H264`, first that opens; all failing is fatal | Same |
 
 Text scale and thickness scale with the frame height, `min(1.2, max(0.45, H/400))` and
-`max(1, round(H/320))` (`render.py:73-79`), because a fixed scale is unreadable at 320×240.
+`max(1, round(H/320))` (`render.py:51-57`), because a fixed scale is unreadable at 320×240.
 
 **Always written**, including zero-detection runs: an empty annotated video is the diagnosis
-(`vrdf_inference/cli.py:392-396, 499-501`; test `selfcheck.py:321-405`).
+(`vrdf_inference/cli.py:392-396, 499-501`; test `selfcheck.py:355-440`).
 
 ---
 
@@ -366,7 +366,7 @@ output/inference/
 └── stage2/<video_id>/
     ├── results.json            # + tracklets count, predictions
     ├── eval_prediction.json    # util/evaluate-shaped sidecar (skippable)
-    └── video.mp4               # triplets annotated, one colour per tracklet
+    └── video.mp4               # objects boxed, strongest relations as arrows
 ```
 
 `video_id = --video_id or Path(video).stem`; `output_dir = --output_dir or output/inference/<mode>`;
@@ -385,7 +385,7 @@ test first.
 ### 9.1 Measured fact: inference computes no metrics
 
 Nothing in `inference.py`, `vrdf_inference/` or `scripts/inference/` computes mAP, recall, precision
-or any accuracy. `scripts/inference/selfcheck.py` is an **assertion suite** over pure functions (19
+or any accuracy. `scripts/inference/selfcheck.py` is an **assertion suite** over pure functions (20
 checks: frame selection, decode thresholds, NMS, association, payload shape, renderer output), not an
 evaluation harness (`selfcheck.py:1-8`). `util/evaluate.py` is never imported by the inference path.
 

@@ -9,36 +9,14 @@ import numpy as np
 import torch
 from torchvision.ops import nms
 
+from util.box_ops import box_iou
 from vrdf_inference.console import die, log, warn
 from vrdf_inference.video import iter_decoded_frames
 
-# A distinct colour per tracklet; BGR, as OpenCV expects.
-PALETTE = [
-    (56, 56, 255),
-    (151, 157, 255),
-    (49, 210, 207),
-    (45, 129, 190),
-    (152, 135, 31),
-    (60, 190, 255),
-    (190, 60, 200),
-    (120, 220, 60),
-    (255, 190, 60),
-    (200, 130, 255),
-    (30, 200, 120),
-    (240, 100, 100),
-    (100, 240, 240),
-    (160, 60, 60),
-    (60, 60, 160),
-    (0, 165, 255),
-    (128, 0, 128),
-    (0, 100, 0),
-    (203, 192, 255),
-    (140, 180, 210),
-]
-
-# Stage 1 draws objects, and one object can be the subject of one pair and the object of another,
-# so every box shares a colour. BGR.
+# One object can be the subject of one pair and the object of another, so every box shares a colour;
+# relations are arrows in a second one. BGR.
 BOX_COLOR = (255, 190, 60)
+RELATION_COLOR = (60, 190, 255)
 
 
 def put_label(image, text, origin, color, scale, thickness):
@@ -199,22 +177,62 @@ def render_detections(video_path, out_path, per_frame, meta, args):
     log(f"wrote {out_path} ({written} frames)")
 
 
+def merge_relations(active, iou_thresh):
+    """The distinct objects behind a frame's relations, and those relations between them.
+
+    ``active`` is a list of ``(prediction, position)``. Returns ``(objects, relations)``: objects
+    are ``(box, class name)`` after per-box NMS, relations are ``(subject index, object index,
+    prediction)``, strongest first. Only the best relation per ordered object pair survives, and one
+    whose two boxes merge into the same object is dropped.
+
+    The class is a vote over what the Stage-1 detector called the object: Stage 2 classifies each
+    relation separately, so its names for one object can disagree from relation to relation.
+    """
+    from vrdf_inference.tracklets import weighted_vote
+
+    if not active:
+        return [], []
+    active = sorted(active, key=lambda item: -item[0]["score"])
+    boxes, scores, classes = [], [], []
+    for prediction, position in active:
+        for side, key in (("subject", "sub_boxes"), ("object", "obj_boxes")):
+            boxes.append(prediction[key][position])
+            scores.append(prediction["score"])
+            classes.append(prediction["detector_classes"][side])
+    boxes = torch.tensor(boxes, dtype=torch.float32)
+    kept = nms(boxes, torch.tensor(scores, dtype=torch.float32), iou_thresh)
+    # NMS says which boxes survive, not which survivor each box merged into.
+    owner = torch.nan_to_num(box_iou(boxes, boxes[kept])[0]).argmax(1).tolist()
+
+    objects = []
+    for index, box in enumerate(boxes[kept].tolist()):
+        members = [i for i, o in enumerate(owner) if o == index]
+        name = weighted_vote(
+            [classes[i] for i in members], [scores[i] for i in members]
+        )
+        objects.append((box, name))
+
+    relations = {}
+    for row, (prediction, _) in enumerate(active):
+        sub, obj = owner[2 * row], owner[2 * row + 1]
+        if sub != obj:
+            relations.setdefault((sub, obj), prediction)
+    return objects, [(sub, obj, p) for (sub, obj), p in relations.items()]
+
+
 def render_triplets(video_path, out_path, predictions, meta, args):
-    """Draw every triplet's subject/object boxes and label on every frame it is active in.
+    """Draw each object once, and the strongest relations between them as labelled arrows.
 
     Frames are re-decoded rather than held in memory, so the annotated video costs one more
     sequential read of the input instead of a full-resolution frame cache.
 
-    On a small frame (this pipeline is commonly run on 320x240 clips) a box per tracklet plus a
-    label per box is unreadable, so only the strongest ``max_labels_per_frame`` tracklets get a
-    text label -- boxes are still drawn for all of them, and their colour still identifies the
-    tracklet. The full text of every triplet is in ``results.json`` regardless.
+    Objects and relations are merged per frame by :func:`merge_relations`. Every object gets a box,
+    but this pipeline is commonly run on 320x240 clips, so only the ``--max_labels_per_frame``
+    strongest relations get a subject-to-object arrow with their verb, and only the objects those
+    connect get a class label. Every triplet is in ``results.json`` regardless.
     """
     import cv2
 
-    colors = {
-        p["track_id"]: PALETTE[i % len(PALETTE)] for i, p in enumerate(predictions)
-    }
     by_frame = {}
     for prediction in predictions:
         # Position of each decoded frame inside the prediction's own frame list.
@@ -237,36 +255,40 @@ def render_triplets(video_path, out_path, predictions, meta, args):
     ):
         canvas = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
         active = by_frame.get(index, [])
-        # Label the most confident tracklets only; ties keep the earlier tracklet's colour stable.
-        labelled = {
-            id(prediction)
-            for prediction, _ in sorted(active, key=lambda pair: -pair[0]["score"])[
-                :max_labels
-            ]
-        }
+        objects, relations = merge_relations(active, args.box_nms_iou)
+        shown = relations[:max_labels]
 
-        for prediction, position in active:
-            color = colors[prediction["track_id"]]
-            tops = []
-            for key in ("sub_boxes", "obj_boxes"):
-                xyxy = prediction[key][position]
-                if xyxy is None:
-                    continue
-                x1, y1, x2, y2 = [round(v) for v in xyxy]
-                cv2.rectangle(canvas, (x1, y1), (x2, y2), color, thickness)
-                tops.append((y1, x1))
-            if not tops or id(prediction) not in labelled:
-                continue
-            label = (
-                f"{prediction['subject']} {prediction['verb']} {prediction['object']} "
-                f"[{prediction['track_id']}] {prediction['score']:.2f}"
+        centers = []
+        for box, _ in objects:
+            x1, y1, x2, y2 = [round(v) for v in box]
+            cv2.rectangle(canvas, (x1, y1), (x2, y2), BOX_COLOR, thickness)
+            centers.append(((x1 + x2) // 2, (y1 + y2) // 2))
+        # Arrows first, then text, so no arrow crosses a label.
+        for sub, obj, _ in shown:
+            cv2.arrowedLine(
+                canvas,
+                centers[sub],
+                centers[obj],
+                RELATION_COLOR,
+                thickness,
+                cv2.LINE_AA,
+                tipLength=0.08,
             )
-            top_y, left_x = min(tops)
-            put_label(canvas, label, (left_x, top_y - 4), color, scale, thickness)
+        for obj_index in sorted({i for sub, obj, _ in shown for i in (sub, obj)}):
+            box, name = objects[obj_index]
+            origin = (round(box[0]), round(box[1]) - 4)
+            put_label(canvas, name, origin, BOX_COLOR, scale, thickness)
+        for sub, obj, prediction in shown:
+            middle = (
+                (centers[sub][0] + centers[obj][0]) // 2,
+                (centers[sub][1] + centers[obj][1]) // 2,
+            )
+            label = f"{prediction['verb']} {prediction['score']:.2f}"
+            put_label(canvas, label, middle, RELATION_COLOR, scale, thickness)
 
         header = (
             f"{meta['video_id']}  frame {index}/{meta['num_decoded_frames'] - 1} "
-            f"(source {source_fid})  {len(active)} active relation(s)"
+            f"(source {source_fid})  {len(objects)} object(s), {len(relations)} relation(s)"
         )
         draw_header(canvas, header, source_h, scale, thickness)
         canvas = _fit_to_container(canvas, source_w, source_h, written)
