@@ -211,8 +211,9 @@ def build_arg_parser():
         "--max_labels_per_frame",
         type=int,
         default=8,
-        help="draw text for at most this many objects (stage1) or relation arrows (stage2) per "
-        "frame, the most confident; every object still gets a box. results.json always has all",
+        help="stage1: label at most this many objects per frame. stage2: show a full relation above "
+        "at most this many boxes, the rest show only class(id). Every object still gets a box, and "
+        "results.json always has everything",
     )
 
     parser.add_argument(

@@ -352,6 +352,48 @@ def merge_relations_draws_each_object_and_pair_once():
 
 
 @check
+def object_ids_follow_objects_and_count_per_class():
+    from vrdf_inference.render import assign_object_ids
+
+    def person(shift):
+        return [10 + shift, 10, 50 + shift, 110]
+
+    other, guitar = [200, 10, 240, 110], [300, 60, 340, 90]
+    frames = [
+        [(person(0), "adult"), (other, "adult"), (guitar, "guitar")],
+        # Order changes, the first person moves, and one frame gets their class wrong.
+        [(guitar, "guitar"), (other, "adult"), (person(8), "child")],
+        [(other, "adult")],
+        [(person(16), "adult"), (other, "adult")],
+    ]
+    assert assign_object_ids(frames) == [
+        ["adult(0)", "adult(1)", "guitar(0)"],
+        ["guitar(0)", "adult(1)", "adult(0)"],
+        ["adult(1)"],
+        ["adult(0)", "adult(1)"],
+    ], assign_object_ids(frames)
+    # Gone for longer than the gap: a new object, not the old one.
+    gone = [[(other, "adult")]] + [[]] * 11 + [[(other, "adult")]]
+    assert assign_object_ids(gone)[-1] == ["adult(1)"], assign_object_ids(gone)
+    assert assign_object_ids([[], []]) == [[], []]
+
+
+@check
+def free_label_spot_avoids_taken_ones():
+    from vrdf_inference.render import free_label_spot
+
+    taken = []
+    spots = [free_label_spot(10, 50, 80, 12, (200, 100), taken) for _ in range(6)]
+    assert spots[0] == (10, 38), spots
+    for i, (xa, ya) in enumerate(spots):
+        assert 0 <= xa <= 120 and 0 <= ya <= 88, spots
+        for xb, yb in spots[:i]:
+            assert abs(xa - xb) >= 80 or abs(ya - yb) >= 12, spots
+    # Clamped inside the frame at the right edge.
+    assert free_label_spot(190, 50, 80, 12, (200, 100), [])[0] == 120
+
+
+@check
 def renderers_always_write_a_playable_video():
     """Both renderers, including the zero-detection path, must produce a real video."""
     import argparse
@@ -438,6 +480,11 @@ def renderers_always_write_a_playable_video():
             run(out)
             assert out.exists() and out.stat().st_size > 0, f"{name} wrote no video"
             assert frame_count(out) == 5, f"{name}: wrong frame count"
+            reader = cv2.VideoCapture(str(out))
+            height = int(reader.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            reader.release()
+            # Stage 2 enlarges small clips by a whole factor so its small text is legible.
+            assert height == (720 if name.startswith("triplets") else 48), height
 
 
 def _payload_args():
