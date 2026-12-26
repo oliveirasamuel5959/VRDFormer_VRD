@@ -155,7 +155,15 @@ def build_arg_parser():
         "--dedup_iou",
         default=0.9,
         type=float,
-        help="per-frame NMS IoU among Stage-1 queries of the same (sub, obj) class",
+        help="per-frame NMS IoU among Stage-1 pairs of the same (sub, obj) class; a pair is dropped "
+        "only if BOTH its boxes overlap a stronger pair's (see --box_nms_iou for single boxes)",
+    )
+    parser.add_argument(
+        "--box_nms_iou",
+        default=0.5,
+        type=float,
+        help="video only, both modes: per-box NMS IoU used to draw each object once, however many "
+        "pairs or relations it is in. results.json still has all of them",
     )
     parser.add_argument("--max_dets_per_frame", type=int, default=50)
 
@@ -203,8 +211,9 @@ def build_arg_parser():
         "--max_labels_per_frame",
         type=int,
         default=8,
-        help="draw text labels for at most this many detections/tracklets per frame (the most "
-        "confident); boxes are still drawn for every one of them. results.json always has all",
+        help="stage1: label at most this many objects per frame. stage2: show a full relation above "
+        "at most this many boxes, the rest show only class(id). Every object still gets a box, and "
+        "results.json always has everything",
     )
 
     parser.add_argument(

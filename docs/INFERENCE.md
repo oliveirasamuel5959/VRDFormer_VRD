@@ -22,9 +22,9 @@ parameter/output/metric reference, not a setup guide.
 can never be mistaken for an expensive full run.
 
 Stage 2 does **not** call stage-1 mode. Both modes call the same `run_detection`
-(`vrdf_inference/cli.py:371-377`), and stage 2 consumes the detections it returns in memory; only
+(`vrdf_inference/cli.py:380-386`), and stage 2 consumes the detections it returns in memory; only
 the `_run_stage2` branch then imports `tracklets` and `stage2`
-(`vrdf_inference/cli.py:399-453`). That is why `--mode stage1` works on a machine with no stage-2
+(`vrdf_inference/cli.py:408-462`). That is why `--mode stage1` works on a machine with no stage-2
 checkpoint.
 
 ### 1.1 Why stage 1 has to exist at inference
@@ -70,7 +70,7 @@ sequenceDiagram
 
 **Decode passes.** Stage 1 reads the video twice (detect, render); stage 2 reads it three times
 (detect, classify, render). Rendering re-decodes rather than caching frames
-(`vrdf_inference/render.py:127-137, 191-201`).
+(`vrdf_inference/render.py:137-146, 315-325`).
 
 ---
 
@@ -101,28 +101,29 @@ flag is therefore *accepted*; §2.3 lists the ones that do nothing.
 | `--conf_sub` | `0.15` | float | Sigmoid threshold on the subject class score; the query is kept only if **both** subject and object clear their thresholds | 133-140 |
 | `--conf_obj` | `0.15` | float | Same for the object class score | 141-146 |
 | `--conf_verb` | `0.15` | float | **Reporting only**: whether the stage-1 verb is written into `results.json`. Never drops a detection | 147-153 |
-| `--dedup_iou` | `0.9` | float | Per-frame NMS among queries of the same `(sub_cls, obj_cls)`, on `min(iou_sub, iou_obj)` | 154-159 |
-| `--max_dets_per_frame` | `50` | int | Truncate to the top-`N` by `pair_score` **before** NMS | 160 |
-| `--iou_thresh` | `0.3` | float | Minimum `min(iou_sub, iou_obj)` for a tracklet↔detection match | 162-167 |
-| `--max_gap` | `2` | int | Decoded frames a tracklet stays matchable after a miss | 168-174 |
-| `--min_tracklet_frames` | `1` | int | Drop tracklets observed in fewer decoded frames | 175-180 |
-| `--cls_gate` | `motion` | `motion` \| `same` | `motion`: associate on box motion only; `same`: additionally require identical `(sub_cls, obj_cls)` | 181-187 |
-| `--cls_vote` | `keep` | `keep` \| `first` | How a tracklet's reported classes are chosen: confidence-weighted vote over its frames, or the opening frame | 188-194 |
-| `--min_score` | `0.05` | float | Drop a triplet whose **sigmoid** verb probability is below this | 196-201 |
-| `--max_labels_per_frame` | `8` | int | **Render only**: how many of the most confident pairs/tracklets get a text label. Boxes are always drawn for all | 202-208 |
-| `--stage1_resolution` | `None` | `small`/`middle`/`large` | Override the stage-1 transform resolution (beats the checkpoint) | 210-215 |
-| `--stage2_resolution` | `None` | same | Override the stage-2 transform resolution | 216-221 |
-| `--dataset` | `None` | str | Override the dataset name for **both** stages; drives class counts and default class-list paths | 222-226 |
-| `--obj_list` | `data/<dataset>/obj.txt` | path | Object class names | 227-229 |
-| `--action_list` | `data/<dataset>/action.txt` | path | Verb names | 230-232 |
+| `--dedup_iou` | `0.9` | float | Per-frame NMS among **pairs** of the same `(sub_cls, obj_cls)`, on `min(iou_sub, iou_obj)`. It does not merge the boxes one object gets from different pairs; see `--box_nms_iou` | 154-160 |
+| `--box_nms_iou` | `0.5` | float | **Render only**, both modes: class-agnostic per-box NMS, so each object is drawn once however many pairs or relations it is in. `results.json` keeps all of them | 161-167 |
+| `--max_dets_per_frame` | `50` | int | Truncate to the top-`N` by `pair_score` **before** NMS | 168 |
+| `--iou_thresh` | `0.3` | float | Minimum `min(iou_sub, iou_obj)` for a tracklet↔detection match | 170-175 |
+| `--max_gap` | `2` | int | Decoded frames a tracklet stays matchable after a miss | 176-182 |
+| `--min_tracklet_frames` | `1` | int | Drop tracklets observed in fewer decoded frames | 183-188 |
+| `--cls_gate` | `motion` | `motion` \| `same` | `motion`: associate on box motion only; `same`: additionally require identical `(sub_cls, obj_cls)` | 189-195 |
+| `--cls_vote` | `keep` | `keep` \| `first` | How a tracklet's reported classes are chosen: confidence-weighted vote over its frames, or the opening frame | 196-202 |
+| `--min_score` | `0.05` | float | Drop a triplet whose **sigmoid** verb probability is below this | 204-209 |
+| `--max_labels_per_frame` | `8` | int | **Render only**: stage 1: how many of the most confident objects get a label. Stage 2: how many boxes show a full relation; the rest show only `class(id)`. Every object always gets a box | 210-217 |
+| `--stage1_resolution` | `None` | `small`/`middle`/`large` | Override the stage-1 transform resolution (beats the checkpoint) | 219-224 |
+| `--stage2_resolution` | `None` | same | Override the stage-2 transform resolution | 225-230 |
+| `--dataset` | `None` | str | Override the dataset name for **both** stages; drives class counts and default class-list paths | 231-235 |
+| `--obj_list` | `data/<dataset>/obj.txt` | path | Object class names | 236-238 |
+| `--action_list` | `data/<dataset>/action.txt` | path | Verb names | 239-241 |
 
 ### 2.2 Inherited flags that matter
 
 | Parameter | Default | Effect at inference | Line |
 | --- | --- | --- | --- |
 | `--device` | `cuda` | `resolve_device`: a `cuda*` request with no CUDA **fails loudly** rather than falling back | `main.py:67`; `vrdf_inference/checkpoints.py:41-49` |
-| `--seed` | `42` | Seeds `random`, NumPy, torch before any model construction | `main.py:68`; `cli.py:305-308` |
-| `--num_queries` | `100` (argparse) → effectively **200** from the checkpoint | Decoder slots; also the cap on active tracklets per stage-2 frame | `cli.py:247-257`; `stage2.py:103-111` |
+| `--seed` | `42` | Seeds `random`, NumPy, torch before any model construction | `main.py:68`; `cli.py:314-317` |
+| `--num_queries` | `100` (argparse) → effectively **200** from the checkpoint | Decoder slots; also the cap on active tracklets per stage-2 frame | `cli.py:256-266`; `stage2.py:103-111` |
 
 ### 2.3 Accepted but ignored
 
@@ -143,7 +144,7 @@ Every training flag is accepted. These are read by nothing in `vrdf_inference/`:
 
 ## 3. How config and checkpoint merge
 
-`resolve_stage_args` (`vrdf_inference/cli.py:236-260`) combines four layers, **most specific last**:
+`resolve_stage_args` (`vrdf_inference/cli.py:245-269`) combines four layers, **most specific last**:
 
 | Priority | Source | Why |
 | --- | --- | --- |
@@ -152,20 +153,20 @@ Every training flag is accepted. These are read by nothing in `vrdf_inference/`:
 | 3 | the **config JSON** | Dataset paths, resolution, architecture switches |
 | 4 (highest) | explicit CLI overrides (`--dataset`, `--stage{1,2}_resolution`) | Deliberate user override |
 
-**Exception:** `CKPT_WINS_KEYS = ("resolution",)` (`cli.py:53, 255-256`). For resolution only, the
+**Exception:** `CKPT_WINS_KEYS = ("resolution",)` (`cli.py:53, 264-265`). For resolution only, the
 checkpoint outranks the config, because the weights only know the scale they were trained at.
 Concretely: the stored stage-2 checkpoint says `resolution = "small"`, the current config says
 `"large"`, so **`small` wins** — this is visible in the produced artifact as
 `stage2.resolution: "small"` with `stage2.input_size: [800, 450]` while stage 1 ran at
 `resized_size: [1333, 750]`.
 
-`check_stage_args` (`cli.py:263-292`) compares the effective namespace against the checkpoint for a
+`check_stage_args` (`cli.py:272-301`) compares the effective namespace against the checkpoint for a
 fixed list of architecture keys (`cli.py:28-46`) and **warns** on any disagreement. It never aborts:
 a mismatch in an architecture key will usually fail the `load_state_dict`, and a resolution mismatch
 loads fine but predicts at the wrong scale.
 
-Two hard failures: `--every_n_frames < 1` (`cli.py:300-301`) and a stage mismatch between config and
-mode (`cli.py:320-323, 414-417`).
+Two hard failures: `--every_n_frames < 1` (`cli.py:309-310`) and a stage mismatch between config and
+mode (`cli.py:329-332, 423-426`).
 
 ---
 
@@ -273,7 +274,7 @@ Each detection record (`results.py:33-50`):
 
 `frame_index` is the **decoded-axis** index `0..num_frames-1`; map to the source with
 `frame_ids[frame_index]`. Stage 1 does not emit tracklets or predictions — the keys are absent, not
-empty (`scripts/inference/selfcheck.py:409-424`).
+empty (`scripts/inference/selfcheck.py:521-536`).
 
 ### 6.2 `results.json` — stage 2
 
@@ -319,7 +320,7 @@ Coordinate spaces are the single most important thing to quote correctly: everyt
 
 ### 6.3 `eval_prediction.json`
 
-Written only when `--eval_prediction_name` is non-empty (`vrdf_inference/cli.py:487-490`), in
+Written only when `--eval_prediction_name` is non-empty (`vrdf_inference/cli.py:496-499`), in
 `{video_id: [records]}` shape (`vrdf_inference/results.py:141-189`):
 
 | Field | Meaning |
@@ -338,20 +339,26 @@ Both modes always render; there is no skip flag (`vrdf_inference/render.py:1-6`)
 
 | Aspect | `--mode stage1` | `--mode stage2` |
 | --- | --- | --- |
-| Draws | Every kept detection: subject box + object box | Every active triplet's subject and object boxes on the frames it was observed in |
-| Colours (BGR) | `SUB_COLOR=(255,190,60)`, `OBJ_COLOR=(60,190,255)` — fixed, so the pair reads as a pair | `PALETTE[20]`, one colour per `track_id` |
-| Label | `"{subject} {score:.2f} / {object} {score:.2f}"` | `"{subject} {verb} {object} [{track_id}] {score:.2f}"` |
-| Label cap | `--max_labels_per_frame` most confident pairs; **all** boxes still drawn | Same, by prediction score |
-| Header | `"{video_id} frame i/N-1 (source fid) n detection(s)"` | `"... n active relation(s)"` |
+| Draws | Each distinct object once: per-box NMS (`--box_nms_iou`) over all subject and object boxes | Each distinct object once (same NMS), with one relation in small text above its box |
+| Colours (BGR) | `BOX_COLOR=(255,190,60)` — one colour, since an object can be both subject and object | Boxes and subject `BOX_COLOR`, verb `VERB_COLOR=(60,190,255)`, object `OBJ_COLOR=(120,220,60)` |
+| Label | `"{class} {score:.2f}"` | `subject(id)-verb-object(id)`, e.g. `adult(0)-next_to-child(2)`: the strongest relation with this box as subject, kept on the same object while that pair lasts |
+| Label cap | `--max_labels_per_frame` most confident objects; **all** objects still get a box | `--max_labels_per_frame` boxes show a relation; the others show only `class(id)` |
+| Header | `"{video_id} frame i/N-1 (source fid) n object(s), m pair(s)"` | `"... n object(s), m relation(s)"` |
 | Output fps | `max(1.0, fps / every_n_frames)` | Same |
-| Frame size | Source `W×H`; a container/pixel mismatch is resized once with a warning | Same |
+| Frame size | Source `W×H`; a container/pixel mismatch is resized once with a warning | Source `W×H` times the smallest whole factor that reaches `MIN_RENDER_HEIGHT=720` (320×240 → 960×720), so small text is legible |
 | Codec | `mp4v → avc1 → H264`, first that opens; all failing is fatal | Same |
 
-Text scale and thickness scale with the frame height, `min(1.2, max(0.45, H/400))` and
-`max(1, round(H/320))` (`render.py:69-75`), because a fixed scale is unreadable at 320×240.
+**Object ids (stage 2).** `assign_object_ids` links the merged boxes over time on IoU (≥ 0.3, up to 10
+decoded frames missing) and numbers objects within their class by first appearance, so `adult(0)` and
+`guitar(0)` can coexist. The class is voted from the **stage-1** `detector_classes`, so it can differ
+from the triplet in `results.json`. These ids exist only in the video: they are not `track_id`, which
+names a relation. An object lost for longer than the gap returns with a new id.
+
+Stage-1 text scale and thickness scale with the frame height, `min(1.2, max(0.45, H/400))` and
+`max(1, round(H/320))` (`render.py:59-65`), because a fixed scale is unreadable at 320×240.
 
 **Always written**, including zero-detection runs: an empty annotated video is the diagnosis
-(`vrdf_inference/cli.py:384-388, 491-493`; test `selfcheck.py:292-375`).
+(`vrdf_inference/cli.py:393-397, 500-502`; test `selfcheck.py:397-482`).
 
 ---
 
@@ -365,16 +372,16 @@ output/inference/
 └── stage2/<video_id>/
     ├── results.json            # + tracklets count, predictions
     ├── eval_prediction.json    # util/evaluate-shaped sidecar (skippable)
-    └── video.mp4               # triplets annotated, one colour per tracklet
+    └── video.mp4               # objects boxed, subject(id)-verb-object(id) above each
 ```
 
 `video_id = --video_id or Path(video).stem`; `output_dir = --output_dir or output/inference/<mode>`;
-artifacts go in `<output_dir>/<video_id>/` (`vrdf_inference/cli.py:342-348`). `--output_dir` names
+artifacts go in `<output_dir>/<video_id>/` (`vrdf_inference/cli.py:351-357`). `--output_dir` names
 the **per-mode parent**, not the final directory.
 
 Write ordering differs by mode: stage 1 writes `results.json` and then renders
-(`cli.py:383, 386`); stage 2 writes nothing until classification finishes
-(`cli.py:486, 491`). On a long clip that means a long silent wait — use `--max_frames` for a prefix
+(`cli.py:392, 395`); stage 2 writes nothing until classification finishes
+(`cli.py:495, 500`). On a long clip that means a long silent wait — use `--max_frames` for a prefix
 test first.
 
 ---
@@ -384,7 +391,7 @@ test first.
 ### 9.1 Measured fact: inference computes no metrics
 
 Nothing in `inference.py`, `vrdf_inference/` or `scripts/inference/` computes mAP, recall, precision
-or any accuracy. `scripts/inference/selfcheck.py` is an **assertion suite** over pure functions (18
+or any accuracy. `scripts/inference/selfcheck.py` is an **assertion suite** over pure functions (22
 checks: frame selection, decode thresholds, NMS, association, payload shape, renderer output), not an
 evaluation harness (`selfcheck.py:1-8`). `util/evaluate.py` is never imported by the inference path.
 
@@ -477,7 +484,7 @@ The verb concentration in the first example is the expected behaviour of a 2-epo
 | --- | --- |
 | Codec support | decord decodes H.264/HEVC/VP9; **AV1 fails**, and OpenCV cannot read it either. The tool detects this and tells you to transcode (`vrdf_inference/video.py:12-17`) |
 | CPU vs GPU | `num_source_frames`, `stride` and `source_size` must match exactly between devices — they describe the input. Detection counts may differ by a query sitting on a threshold. The pre-threshold ceiling is a max over frames, so a full-clip GPU run should be **≥** a CPU prefix run |
-| One misleading warning | When no triplet clears `--min_score`, the warning says the video "will carry detections only" (`cli.py:468-471`), but `render_triplets` draws triplets only — the video carries the header and no boxes |
+| One misleading warning | When no triplet clears `--min_score`, the warning says the video "will carry detections only" (`cli.py:477-480`), but `render_triplets` draws triplets only — the video carries the header and no boxes |
 | Cost | Two forwards per decoded frame in stage 2 (detection + classification), three sequential decodes |
 | Determinism | `torch.set_grad_enabled(False)` and all three RNGs seeded from `--seed`; val transforms are deterministic |
 | Reference values | ~2.6 s/frame for stage 1 and ~1.1 fps for stage 2 on a CPU workstation (`docs/RUNPOD_INFERENCE.md:425-426`) |

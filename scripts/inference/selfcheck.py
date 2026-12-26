@@ -289,6 +289,111 @@ def label_style_scales_with_frame_height():
 
 
 @check
+def unique_objects_draws_each_object_once():
+    from vrdf_inference.render import unique_objects
+
+    def pair(sub_box, sub_score, obj_box, obj_score):
+        return {
+            "sub_cls": 5,
+            "obj_cls": 5,
+            "sub_score": sub_score,
+            "obj_score": obj_score,
+            "box_px_sub": np.array(sub_box, dtype=np.float32),
+            "box_px_obj": np.array(obj_box, dtype=np.float32),
+        }
+
+    a, a_shifted = [10, 10, 50, 110], [12, 11, 52, 112]
+    b, b_shifted = [100, 10, 140, 110], [101, 12, 142, 111]
+    c = [200, 10, 240, 110]
+    # A->B, B->A and C->B are three distinct pairs, but only three objects, not six boxes.
+    pairs = [
+        pair(a, 0.5, b, 0.4),
+        pair(b_shifted, 0.6, a_shifted, 0.3),
+        pair(c, 0.2, b, 0.35),
+    ]
+    objects = unique_objects(pairs, 0.5)
+    assert [round(score, 2) for _, _, score in objects] == [0.6, 0.5, 0.2], objects
+    assert np.allclose(objects[0][0], b_shifted), objects[0]
+    assert unique_objects([], 0.5) == []
+
+
+@check
+def merge_relations_draws_each_object_and_pair_once():
+    from vrdf_inference.render import merge_relations
+
+    def relation(name, sub_box, obj_box, score):
+        # Stage 2 calls everything a bicycle; the drawn class must come from the detector.
+        return {
+            "track_id": name,
+            "score": score,
+            "subject": "bicycle",
+            "object": "bicycle",
+            "detector_classes": {"subject": "adult", "object": "adult"},
+            "sub_boxes": [sub_box],
+            "obj_boxes": [obj_box],
+        }
+
+    a, a_shifted = [10, 10, 50, 110], [12, 11, 52, 112]
+    b, b_shifted = [100, 10, 140, 110], [101, 12, 142, 111]
+    active = [
+        (relation("a->b weak", a_shifted, b_shifted, 0.3), 0),
+        (relation("a->b", a, b, 0.5), 0),
+        (relation("b->a", b_shifted, a_shifted, 0.4), 0),
+        (relation("a->a", a, a_shifted, 0.45), 0),
+    ]
+    objects, relations = merge_relations(active, 0.5)
+    assert len(objects) == 2, objects
+    assert [cls for _, cls in objects] == ["adult", "adult"], objects
+    assert [p["track_id"] for _, _, p in relations] == ["a->b", "b->a"], relations
+    (sub, obj, _), (sub_back, obj_back, _) = relations
+    assert (sub, obj) == (obj_back, sub_back), relations
+    assert np.allclose(objects[sub][0], a) and np.allclose(objects[obj][0], b), objects
+    assert merge_relations([], 0.5) == ([], [])
+
+
+@check
+def object_ids_follow_objects_and_count_per_class():
+    from vrdf_inference.render import assign_object_ids
+
+    def person(shift):
+        return [10 + shift, 10, 50 + shift, 110]
+
+    other, guitar = [200, 10, 240, 110], [300, 60, 340, 90]
+    frames = [
+        [(person(0), "adult"), (other, "adult"), (guitar, "guitar")],
+        # Order changes, the first person moves, and one frame gets their class wrong.
+        [(guitar, "guitar"), (other, "adult"), (person(8), "child")],
+        [(other, "adult")],
+        [(person(16), "adult"), (other, "adult")],
+    ]
+    assert assign_object_ids(frames) == [
+        ["adult(0)", "adult(1)", "guitar(0)"],
+        ["guitar(0)", "adult(1)", "adult(0)"],
+        ["adult(1)"],
+        ["adult(0)", "adult(1)"],
+    ], assign_object_ids(frames)
+    # Gone for longer than the gap: a new object, not the old one.
+    gone = [[(other, "adult")]] + [[]] * 11 + [[(other, "adult")]]
+    assert assign_object_ids(gone)[-1] == ["adult(1)"], assign_object_ids(gone)
+    assert assign_object_ids([[], []]) == [[], []]
+
+
+@check
+def free_label_spot_avoids_taken_ones():
+    from vrdf_inference.render import free_label_spot
+
+    taken = []
+    spots = [free_label_spot(10, 50, 80, 12, (200, 100), taken) for _ in range(6)]
+    assert spots[0] == (10, 38), spots
+    for i, (xa, ya) in enumerate(spots):
+        assert 0 <= xa <= 120 and 0 <= ya <= 88, spots
+        for xb, yb in spots[:i]:
+            assert abs(xa - xb) >= 80 or abs(ya - yb) >= 12, spots
+    # Clamped inside the frame at the right edge.
+    assert free_label_spot(190, 50, 80, 12, (200, 100), [])[0] == 120
+
+
+@check
 def renderers_always_write_a_playable_video():
     """Both renderers, including the zero-detection path, must produce a real video."""
     import argparse
@@ -333,6 +438,7 @@ def renderers_always_write_a_playable_video():
             max_frames=None,
             decode_chunk=8,
             max_labels_per_frame=2,
+            box_nms_iou=0.5,
             obj_names=["a"] * 80,
         )
         det = {
@@ -349,6 +455,7 @@ def renderers_always_write_a_playable_video():
             "subject": "adult",
             "verb": "next_to",
             "object": "table",
+            "detector_classes": {"subject": "adult", "object": "table"},
             "score": 0.3,
             "frames": [0, 1, 2, 3, 4],
             "observed_frames": [0, 1, 2, 3, 4],
@@ -373,6 +480,11 @@ def renderers_always_write_a_playable_video():
             run(out)
             assert out.exists() and out.stat().st_size > 0, f"{name} wrote no video"
             assert frame_count(out) == 5, f"{name}: wrong frame count"
+            reader = cv2.VideoCapture(str(out))
+            height = int(reader.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            reader.release()
+            # Stage 2 enlarges small clips by a whole factor so its small text is legible.
+            assert height == (720 if name.startswith("triplets") else 48), height
 
 
 def _payload_args():
