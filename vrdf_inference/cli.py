@@ -155,7 +155,15 @@ def build_arg_parser():
         "--dedup_iou",
         default=0.9,
         type=float,
-        help="per-frame NMS IoU among Stage-1 queries of the same (sub, obj) class",
+        help="per-frame NMS IoU among Stage-1 pairs of the same (sub, obj) class; a pair is dropped "
+        "only if BOTH its boxes overlap a stronger pair's (see --box_nms_iou for single boxes)",
+    )
+    parser.add_argument(
+        "--box_nms_iou",
+        default=0.5,
+        type=float,
+        help="stage1 video only: per-box NMS IoU used to draw each object once, however many pairs "
+        "it is in. results.json still has every pair",
     )
     parser.add_argument("--max_dets_per_frame", type=int, default=50)
 

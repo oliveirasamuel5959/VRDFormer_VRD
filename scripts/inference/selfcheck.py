@@ -289,6 +289,35 @@ def label_style_scales_with_frame_height():
 
 
 @check
+def unique_objects_draws_each_object_once():
+    from vrdf_inference.render import unique_objects
+
+    def pair(sub_box, sub_score, obj_box, obj_score):
+        return {
+            "sub_cls": 5,
+            "obj_cls": 5,
+            "sub_score": sub_score,
+            "obj_score": obj_score,
+            "box_px_sub": np.array(sub_box, dtype=np.float32),
+            "box_px_obj": np.array(obj_box, dtype=np.float32),
+        }
+
+    a, a_shifted = [10, 10, 50, 110], [12, 11, 52, 112]
+    b, b_shifted = [100, 10, 140, 110], [101, 12, 142, 111]
+    c = [200, 10, 240, 110]
+    # A->B, B->A and C->B are three distinct pairs, but only three objects, not six boxes.
+    pairs = [
+        pair(a, 0.5, b, 0.4),
+        pair(b_shifted, 0.6, a_shifted, 0.3),
+        pair(c, 0.2, b, 0.35),
+    ]
+    objects = unique_objects(pairs, 0.5)
+    assert [round(score, 2) for _, _, score in objects] == [0.6, 0.5, 0.2], objects
+    assert np.allclose(objects[0][0], b_shifted), objects[0]
+    assert unique_objects([], 0.5) == []
+
+
+@check
 def renderers_always_write_a_playable_video():
     """Both renderers, including the zero-detection path, must produce a real video."""
     import argparse
@@ -333,6 +362,7 @@ def renderers_always_write_a_playable_video():
             max_frames=None,
             decode_chunk=8,
             max_labels_per_frame=2,
+            box_nms_iou=0.5,
             obj_names=["a"] * 80,
         )
         det = {

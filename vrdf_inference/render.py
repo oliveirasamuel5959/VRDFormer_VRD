@@ -5,6 +5,10 @@ neither has a "skip rendering" path, and both write a playable file even when th
 draw -- an empty annotated video is itself the diagnosis.
 """
 
+import numpy as np
+import torch
+from torchvision.ops import nms
+
 from vrdf_inference.console import die, log, warn
 from vrdf_inference.video import iter_decoded_frames
 
@@ -32,9 +36,9 @@ PALETTE = [
     (140, 180, 210),
 ]
 
-# Stage 1 has no tracklets, so a box's meaning comes from which side of the pair it is. BGR.
-SUB_COLOR = (255, 190, 60)
-OBJ_COLOR = (60, 190, 255)
+# Stage 1 draws objects, and one object can be the subject of one pair and the object of another,
+# so every box shares a colour. BGR.
+BOX_COLOR = (255, 190, 60)
 
 
 def put_label(image, text, origin, color, scale, thickness):
@@ -124,13 +128,32 @@ def _fit_to_container(canvas, source_w, source_h, written):
     return cv2.resize(canvas, (source_w, source_h))
 
 
-def render_detections(video_path, out_path, per_frame, meta, args):
-    """Annotate a detection-only run: the subject and object boxes with their classes and scores.
+def unique_objects(detections, iou_thresh):
+    """The distinct objects behind a frame's pairs, as ``(box, cls, score)``, strongest first.
 
-    Boxes are drawn for every kept detection. Subject and object use two fixed colours so a pair
-    reads as a pair, and the label ``adult 0.19 / table 0.17`` sits at the pair's top-left corner.
-    On a small frame a label per detection is unreadable, so only the ``--max_labels_per_frame``
-    most confident pairs are labelled; every pair still gets its boxes.
+    Pairs A->B, B->A and C->B are different relations, so ``--dedup_iou`` rightly keeps them all,
+    but between them they carry several near-identical boxes for A and B. This is plain per-box NMS
+    over every subject and object box. It ignores class, so an object labelled ``adult`` by one
+    query and ``child`` by another is still a single box.
+    """
+    if not detections:
+        return []
+    objects = [
+        (det[f"box_px_{side}"], det[f"{side}_cls"], det[f"{side}_score"])
+        for det in detections
+        for side in ("sub", "obj")
+    ]
+    boxes = torch.as_tensor(np.stack([o[0] for o in objects]), dtype=torch.float32)
+    scores = torch.tensor([o[2] for o in objects], dtype=torch.float32)
+    return [objects[i] for i in nms(boxes, scores, iou_thresh).tolist()]
+
+
+def render_detections(video_path, out_path, per_frame, meta, args):
+    """Annotate a detection-only run: one box per object, with its class and score.
+
+    Boxes are the distinct objects from :func:`unique_objects`, not both boxes of every pair, which
+    would redraw each object once per pair it takes part in. The pairs themselves are all in
+    ``results.json``. Only the ``--max_labels_per_frame`` most confident objects are labelled.
 
     Frames are re-decoded rather than cached, so the annotated video costs one more sequential read
     of the input instead of a full-resolution frame cache.
@@ -149,30 +172,18 @@ def render_detections(video_path, out_path, per_frame, meta, args):
     ):
         canvas = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
         detections = per_frame[index] if index < len(per_frame) else []
-        # Strongest pairs get the text label; every pair still gets its boxes.
-        labelled = {
-            id(det)
-            for det in sorted(detections, key=lambda d: -d["pair_score"])[:max_labels]
-        }
+        objects = unique_objects(detections, args.box_nms_iou)
 
-        for det in detections:
-            tops = []
-            for key, color in (("box_px_sub", SUB_COLOR), ("box_px_obj", OBJ_COLOR)):
-                x1, y1, x2, y2 = [round(float(v)) for v in det[key]]
-                cv2.rectangle(canvas, (x1, y1), (x2, y2), color, thickness)
-                tops.append((y1, x1))
-            if id(det) not in labelled:
-                continue
-            label = (
-                f"{names[det['sub_cls']]} {det['sub_score']:.2f} / "
-                f"{names[det['obj_cls']]} {det['obj_score']:.2f}"
-            )
-            top_y, left_x = min(tops)
-            put_label(canvas, label, (left_x, top_y - 4), SUB_COLOR, scale, thickness)
+        for rank, (box, cls, score) in enumerate(objects):
+            x1, y1, x2, y2 = [round(float(v)) for v in box]
+            cv2.rectangle(canvas, (x1, y1), (x2, y2), BOX_COLOR, thickness)
+            if rank < max_labels:
+                label = f"{names[cls]} {score:.2f}"
+                put_label(canvas, label, (x1, y1 - 4), BOX_COLOR, scale, thickness)
 
         header = (
             f"{meta['video_id']}  frame {index}/{meta['num_decoded_frames'] - 1} "
-            f"(source {source_fid})  {len(detections)} detection(s)"
+            f"(source {source_fid})  {len(objects)} object(s), {len(detections)} pair(s)"
         )
         draw_header(canvas, header, source_h, scale, thickness)
         canvas = _fit_to_container(canvas, source_w, source_h, written)
